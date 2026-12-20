@@ -91,6 +91,9 @@ object AppLang {
         Regex("""^Inserted: (.+)$""") to "Disisipkan: $1",
         Regex("""^ \((\d+)% left\)$""") to " (tersisa $1%)",
         Regex("""^(\d+)% left$""") to "tersisa $1%",
+        Regex("""^Downloading: (.+)$""") to "Mengunduh: $1",
+        Regex("""^Saved to Downloads: (.+)$""") to "Tersimpan di folder Download: $1",
+        Regex("""^Download failed: (.+)$""") to "Unduhan gagal: $1",
         Regex("""^(.+) needs permission approval$""") to "$1 menunggu persetujuan izin",
         Regex("""^(.+) finished replying$""") to "$1 selesai membalas",
     )
@@ -165,6 +168,10 @@ object AppLang {
         "Includes direct connection & external network prompts" to
             "Termasuk prompt koneksi langsung & jaringan eksternal",
         "Dismiss" to "Tutup",
+        "Download failed" to "Unduhan gagal",
+        "Download failed: file too large or invalid" to "Unduhan gagal: file terlalu besar atau tidak valid",
+        "Download failed: file too large" to "Unduhan gagal: file terlalu besar",
+        "Only HTTPS downloads are supported here" to "Di sini hanya unduhan HTTPS yang didukung",
         "Install unknown apps permission not granted" to
             "Izin memasang aplikasi tidak dikenal belum diberikan",
         "Invalid cookie format" to "Format cookie tidak valid",
