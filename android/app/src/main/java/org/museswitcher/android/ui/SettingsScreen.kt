@@ -383,8 +383,9 @@ fun SettingsScreen(
                 PillSelectorRow(
                     options = listOf(
                         "system" to AppLang.bi(isEn, "跟随系统", "System"),
-                        "zh-CN" to "简体中文",
+                        "id-ID" to "Bahasa Indonesia",
                         "en-US" to "English",
+                        "zh-CN" to "简体中文",
                     ),
                     selectedKey = settings.language,
                     onSelect = { onUpdateSettings(settings.copy(language = it)) },
