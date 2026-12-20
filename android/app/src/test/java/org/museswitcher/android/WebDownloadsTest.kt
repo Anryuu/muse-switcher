@@ -2,7 +2,9 @@ package org.museswitcher.android
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.museswitcher.android.webview.WebDownloads
 import java.util.Base64
@@ -61,5 +63,40 @@ class WebDownloadsTest {
         assertNull(dup.add(0, byteArrayOf(2)))
         assertNull(WebDownloads.ChunkAssembler(0).add(0, byteArrayOf(1)))
         assertNull(WebDownloads.decodeChunk("!!!"))
+    }
+
+    @Test
+    fun errorToastNamesTheFailedStage() {
+        assertEquals(
+            "Download failed: server rejected the request (HTTP 401)",
+            WebDownloads.errorToastEn("http_401"),
+        )
+        assertEquals("Download failed: file too large", WebDownloads.errorToastEn("too_large"))
+        assertEquals("Download failed: empty file", WebDownloads.errorToastEn("empty"))
+        assertEquals(
+            "Download failed: could not fetch the file from the page",
+            WebDownloads.errorToastEn("fetch_failed"),
+        )
+        // Page-controlled text never reaches the toast verbatim.
+        assertEquals("Download failed", WebDownloads.errorToastEn("http_401; rm -rf"))
+        assertEquals("Download failed", WebDownloads.errorToastEn(null))
+    }
+
+    @Test
+    fun museAiHostCheck() {
+        assertTrue(WebDownloads.isMuseAiHost("muse.ai"))
+        assertTrue(WebDownloads.isMuseAiHost("app.muse.ai"))
+        assertFalse(WebDownloads.isMuseAiHost("evil-muse.ai"))
+        assertFalse(WebDownloads.isMuseAiHost("muse.ai.evil.example"))
+        assertFalse(WebDownloads.isMuseAiHost(null))
+    }
+
+    @Test
+    fun chunkAssemblerFlagsInvalidChunks() {
+        val assembler = WebDownloads.ChunkAssembler(2)
+        assertNull(assembler.add(0, byteArrayOf(1)))
+        assertFalse(assembler.invalid)
+        assertNull(assembler.add(0, byteArrayOf(2)))
+        assertTrue(assembler.invalid)
     }
 }

@@ -103,6 +103,32 @@ object WebDownloads {
         return DataUrlPayload(mime, bytes)
     }
 
+    /** True for muse.ai and its subdomains (the only origin allowed to stream downloads). */
+    fun isMuseAiHost(host: String?): Boolean {
+        val h = host?.lowercase()?.trim().orEmpty()
+        return h == "muse.ai" || h.endsWith(".muse.ai")
+    }
+
+    /**
+     * Maps a page-reported download failure reason to a specific English toast
+     * (translated to Indonesian by the AppLang dictionary). Reasons are short
+     * codes from the injected download JS; anything unknown stays generic so
+     * page-controlled text never reaches the toast verbatim.
+     */
+    fun errorToastEn(reason: String?): String {
+        val r = reason?.trim().orEmpty()
+        val http = Regex("""^http_(\d{3})$""").matchEntire(r)
+        return when {
+            http != null ->
+                "Download failed: server rejected the request (HTTP ${http.groupValues[1]})"
+            r == "too_large" -> "Download failed: file too large"
+            r == "empty" -> "Download failed: empty file"
+            r == "fetch_failed" -> "Download failed: could not fetch the file from the page"
+            r == "unsupported_scheme" -> "Only HTTPS downloads are supported here"
+            else -> "Download failed"
+        }
+    }
+
     fun decodeChunk(base64: String): ByteArray? = try {
         if (base64.length > (CHUNK_BYTES / 3 + 1) * 4 + 4) {
             null
@@ -123,14 +149,18 @@ object WebDownloads {
         private var received = 0
         private var totalBytes = 0
 
+        /** True once a chunk violated the limits (vs. merely incomplete). */
+        var invalid: Boolean = false
+            private set
+
         val isValidTotal: Boolean get() = totalChunks in 1..MAX_CHUNKS
 
         fun add(index: Int, bytes: ByteArray): ByteArray? {
-            if (!isValidTotal || index !in 0 until totalChunks) return null
-            if (bytes.size > CHUNK_BYTES) return null
-            if (chunks[index] != null) return null
+            if (!isValidTotal || index !in 0 until totalChunks) { invalid = true; return null }
+            if (bytes.size > CHUNK_BYTES) { invalid = true; return null }
+            if (chunks[index] != null) { invalid = true; return null }
             totalBytes += bytes.size
-            if (totalBytes > MAX_DOWNLOAD_BYTES) return null
+            if (totalBytes > MAX_DOWNLOAD_BYTES) { invalid = true; return null }
             chunks[index] = bytes
             received++
             if (received < totalChunks) return null

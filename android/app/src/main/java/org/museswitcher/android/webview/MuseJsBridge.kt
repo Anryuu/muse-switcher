@@ -32,7 +32,7 @@ class MuseJsBridge(
         mimeType: String,
         base64Data: String,
     ) -> Unit = { _, _, _, _, _, _ -> },
-    private val onDownloadError: (downloadId: String) -> Unit = {},
+    private val onDownloadError: (downloadId: String, reason: String) -> Unit = { _, _ -> },
 ) {
     companion object {
         const val WEB_MESSAGE_OBJ = "MuseAndroidBridge"
@@ -101,8 +101,9 @@ class MuseJsBridge(
                 }
                 "downloadError" -> {
                     val downloadId = (obj["id"]?.jsonPrimitive?.content ?: "").take(64)
+                    val reason = (obj["reason"]?.jsonPrimitive?.content ?: "").take(40)
                     if (downloadId.isNotEmpty()) {
-                        mainHandler.post { onDownloadError(downloadId) }
+                        mainHandler.post { onDownloadError(downloadId, reason) }
                     }
                 }
             }

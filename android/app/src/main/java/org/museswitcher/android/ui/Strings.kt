@@ -93,6 +93,9 @@ object AppLang {
         Regex("""^(\d+)% left$""") to "tersisa $1%",
         Regex("""^Downloading: (.+)$""") to "Mengunduh: $1",
         Regex("""^Saved to Downloads: (.+)$""") to "Tersimpan di folder Download: $1",
+        Regex("""^Download failed: server rejected the request \(HTTP (\d+)\)$""") to
+            "Unduhan gagal: server menolak permintaan (HTTP $1)",
+        Regex("""^Downloading via system: (.+)$""") to "Mengunduh lewat sistem: $1",
         Regex("""^Download failed: (.+)$""") to "Unduhan gagal: $1",
         Regex("""^(.+) needs permission approval$""") to "$1 menunggu persetujuan izin",
         Regex("""^(.+) finished replying$""") to "$1 selesai membalas",
@@ -171,6 +174,9 @@ object AppLang {
         "Download failed" to "Unduhan gagal",
         "Download failed: file too large or invalid" to "Unduhan gagal: file terlalu besar atau tidak valid",
         "Download failed: file too large" to "Unduhan gagal: file terlalu besar",
+        "Download failed: empty file" to "Unduhan gagal: file kosong",
+        "Download failed: could not fetch the file from the page" to
+            "Unduhan gagal: file tidak bisa diambil dari halaman",
         "Only HTTPS downloads are supported here" to "Di sini hanya unduhan HTTPS yang didukung",
         "Install unknown apps permission not granted" to
             "Izin memasang aplikasi tidak dikenal belum diberikan",
