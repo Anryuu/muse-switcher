@@ -428,9 +428,8 @@ class ProfileWebViewPool(
             onDownloadChunk = { id, index, total, name, mime, data ->
                 handleDownloadChunk(id, index, total, name, mime, data)
             },
-            onDownloadError = { id ->
-                pendingDownloads.remove(id)
-                downloadToast("下载失败", "Download failed")
+            onDownloadError = { id, reason ->
+                handleDownloadError(id, reason)
             },
         ).attachTo(wv)
 
@@ -584,7 +583,173 @@ class ProfileWebViewPool(
             wv.evaluateJavascript(tzJs, null)
         }
         wv.evaluateJavascript(bridgeScript, null)
+        wv.evaluateJavascript(downloadHookScript(), null)
     }
+
+    /**
+     * Page-level download interception for muse.ai. Android WebView does not
+     * reliably fire DownloadListener for blob: anchor clicks, and does not
+     * support showSaveFilePicker at all, so downloads started those ways
+     * silently vanish. This hook captures a[download] clicks and polyfills
+     * showSaveFilePicker, streaming bytes back over the origin-restricted
+     * bridge. Installed only on muse.ai pages (see onPageFinished).
+     */
+    private fun downloadHookScript(): String = """
+        (function() {
+          if (window.__museDownloadHookInstalled) return;
+          window.__museDownloadHookInstalled = true;
+          var maxBytes = ${WebDownloads.MAX_DOWNLOAD_BYTES};
+          var chunkBytes = ${WebDownloads.CHUNK_BYTES};
+          function post(obj) {
+            var s = JSON.stringify(obj);
+            if (window.MuseAndroidBridge && window.MuseAndroidBridge.postMessage) {
+              window.MuseAndroidBridge.postMessage(s);
+            } else if (window.MuseAndroid && window.MuseAndroid.reportDownloadChunk) {
+              window.MuseAndroid.reportDownloadChunk(s);
+            }
+          }
+          function newId() {
+            return 'dl-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+          }
+          function sendBlob(id, blob, name) {
+            if (!blob || blob.size === 0) { post({type: 'downloadError', id: id, reason: 'empty'}); return; }
+            if (blob.size > maxBytes) { post({type: 'downloadError', id: id, reason: 'too_large'}); return; }
+            blob.arrayBuffer().then(function(buffer) {
+              var bytes = new Uint8Array(buffer);
+              var total = Math.max(1, Math.ceil(bytes.length / chunkBytes));
+              for (var i = 0; i < total; i++) {
+                var slice = bytes.subarray(i * chunkBytes, (i + 1) * chunkBytes);
+                var bin = '';
+                for (var j = 0; j < slice.length; j += 8192) {
+                  bin += String.fromCharCode.apply(null, slice.subarray(j, j + 8192));
+                }
+                post({type: 'downloadChunk', id: id, index: i, total: total,
+                      name: name || '', mime: blob.type || '', data: btoa(bin)});
+              }
+            }).catch(function() { post({type: 'downloadError', id: id, reason: 'fetch_failed'}); });
+          }
+          function nameFromDisposition(cd) {
+            if (!cd) return '';
+            var m = /filename\*=UTF-8''([^;]+)/i.exec(cd);
+            if (m) { try { return decodeURIComponent(m[1].replace(/"/g, '')); } catch (_) {} }
+            m = /filename="?([^";]+)"?/i.exec(cd);
+            return m ? m[1] : '';
+          }
+          function fetchAndSend(url, name) {
+            var id = newId();
+            // muse.ai revokes blob: URLs right after the click, so a later
+            // fetch(blobUrl) fails; use the Blob cached at createObjectURL time.
+            var cached = window.__museBlobCache && window.__museBlobCache[url];
+            if (cached && cached.blob) {
+              var cachedName = name ||
+                (window.__museBlobNames && window.__museBlobNames[url]) || '';
+              sendBlob(id, cached.blob, cachedName);
+              return;
+            }
+            fetch(url, {credentials: 'include'}).then(function(r) {
+              if (!r.ok) { post({type: 'downloadError', id: id, reason: 'http_' + r.status}); return null; }
+              var cdName = nameFromDisposition(r.headers.get('content-disposition'));
+              return r.blob().then(function(blob) { sendBlob(id, blob, name || cdName); });
+            }).catch(function() { post({type: 'downloadError', id: id, reason: 'fetch_failed'}); });
+          }
+          if (!window.__museBlobCache) {
+            window.__museBlobCache = {};
+            window.__museBlobNames = {};
+            try {
+              var origCreate = URL.createObjectURL.bind(URL);
+              var origRevoke = URL.revokeObjectURL.bind(URL);
+              URL.createObjectURL = function(obj) {
+                var resUrl = origCreate(obj);
+                try {
+                  if (obj instanceof Blob && typeof resUrl === 'string' &&
+                      resUrl.indexOf('blob:') === 0) {
+                    window.__museBlobCache[resUrl] = {blob: obj, createdAt: Date.now()};
+                    var keys = Object.keys(window.__museBlobCache);
+                    if (keys.length > 8) {
+                      keys.sort(function(a, b) {
+                        return (window.__museBlobCache[a].createdAt || 0) -
+                               (window.__museBlobCache[b].createdAt || 0);
+                      });
+                      while (keys.length > 8) {
+                        var oldKey = keys.shift();
+                        delete window.__museBlobCache[oldKey];
+                        delete window.__museBlobNames[oldKey];
+                      }
+                    }
+                  }
+                } catch (_) {}
+                return resUrl;
+              };
+              URL.revokeObjectURL = function(targetUrl) {
+                if (window.__museBlobCache[targetUrl]) {
+                  // Delay the real revoke so the download can still read it.
+                  setTimeout(function() {
+                    try {
+                      delete window.__museBlobCache[targetUrl];
+                      delete window.__museBlobNames[targetUrl];
+                      origRevoke(targetUrl);
+                    } catch (_) {}
+                  }, 12000);
+                  return;
+                }
+                origRevoke(targetUrl);
+              };
+              var origAnchorClick = HTMLAnchorElement.prototype.click;
+              HTMLAnchorElement.prototype.click = function() {
+                try {
+                  if (this.href && this.href.indexOf('blob:') === 0 && this.download) {
+                    window.__museBlobNames[this.href] = String(this.download).trim();
+                  }
+                } catch (_) {}
+                return origAnchorClick.apply(this, arguments);
+              };
+            } catch (_) {}
+          }
+          document.addEventListener('click', function(e) {
+            try {
+              var a = e.target && e.target.closest ? e.target.closest('a[download]') : null;
+              if (!a || !a.href) return;
+              var href = a.href;
+              if (href.indexOf('blob:') === 0 || href.indexOf('data:') === 0 ||
+                  href.indexOf('https://') === 0) {
+                e.preventDefault();
+                e.stopPropagation();
+                fetchAndSend(href, a.getAttribute('download') || '');
+              }
+            } catch (_) {}
+          }, true);
+          if (!window.showSaveFilePicker) {
+            window.showSaveFilePicker = function(options) {
+              var name = (options && options.suggestedName) || 'muse-download';
+              var parts = [];
+              var handle = {
+                kind: 'file',
+                name: name,
+                createWritable: function() {
+                  return Promise.resolve({
+                    write: function(chunk) {
+                      var data = chunk && chunk.type === 'write' ? chunk.data : chunk;
+                      if (data != null) parts.push(data);
+                      return Promise.resolve();
+                    },
+                    seek: function() { return Promise.resolve(); },
+                    truncate: function() { return Promise.resolve(); },
+                    close: function() {
+                      sendBlob(newId(), new Blob(parts), name);
+                      return Promise.resolve();
+                    },
+                    abort: function() { parts = []; return Promise.resolve(); }
+                  });
+                },
+                getFile: function() {
+                  return Promise.resolve(new File(parts, name));
+                }
+              };
+              return Promise.resolve(handle);
+            };
+          }
+        })();
+    """.trimIndent()
 
     private fun pushAutoApproveFlags(wv: WebView) {
         val js = """
@@ -599,6 +764,9 @@ class ProfileWebViewPool(
         val fileName: String,
         val mimeType: String,
         val assembler: WebDownloads.ChunkAssembler,
+        val account: AccountRecord? = null,
+        val fallbackUrl: String? = null,
+        val userAgent: String = "",
     )
 
     private val pendingDownloads = HashMap<String, PendingDownload>()
@@ -626,7 +794,7 @@ class ProfileWebViewPool(
                     downloadToast("仅支持下载 HTTPS 链接文件", "Only HTTPS downloads are supported here")
                     return
                 }
-                startBlobDownload(wv, url, fileName, mimetype)
+                startPageDownload(wv, url, fileName, mimetype, account = null, fallbackUrl = null, userAgent = userAgent)
             }
             url.startsWith("data:", ignoreCase = true) -> {
                 val payload = WebDownloads.parseDataUrl(url)
@@ -641,25 +809,18 @@ class ProfileWebViewPool(
                 )
             }
             url.startsWith("https://", ignoreCase = true) -> {
-                try {
-                    val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-                    val req = DownloadManager.Request(Uri.parse(url))
-                        .setTitle(fileName)
-                        .setMimeType(mimetype)
-                        .addRequestHeader("User-Agent", userAgent)
-                        .setNotificationVisibility(
-                            DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED,
-                        )
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
-                    } else {
-                        req.setDestinationInExternalFilesDir(context, Environment.DIRECTORY_DOWNLOADS, fileName)
-                    }
-                    cookieManagerFor(account).getCookie(url)?.let { req.addRequestHeader("Cookie", it) }
-                    dm.enqueue(req)
-                    downloadToast("开始下载：$fileName", "Downloading: $fileName")
-                } catch (e: Exception) {
-                    downloadToast("下载失败：${e.message}", "Download failed: ${e.message}")
+                if (isMuseOrigin(wv.url)) {
+                    // DownloadManager only carries cookies; muse.ai file URLs
+                    // may need the page's own credentials/headers, so fetch in
+                    // page context first and fall back to DownloadManager when
+                    // the page fetch cannot run (e.g. CORS on a signed CDN URL)
+                    // or the file exceeds the in-memory cap.
+                    startPageDownload(
+                        wv, url, fileName, mimetype,
+                        account = account, fallbackUrl = url, userAgent = userAgent,
+                    )
+                } else {
+                    enqueueDownloadManager(account, url, userAgent, fileName, mimetype)
                 }
             }
             else -> downloadToast("仅支持下载 HTTPS 链接文件", "Only HTTPS downloads are supported here")
@@ -667,16 +828,28 @@ class ProfileWebViewPool(
     }
 
     /**
-     * Reads a blob: URL inside the page and streams it back to native in
-     * base64 chunks over the origin-restricted bridge (see MuseJsBridge).
-     * The blob URL itself is only ever fetched by the page that created it.
+     * Fetches a download URL inside the page (blob:, or https: with the
+     * page's credentials) and streams it back to native in base64 chunks
+     * over the origin-restricted bridge (see MuseJsBridge). Failures report
+     * a reason code so the toast can name the stage that failed.
      */
-    private fun startBlobDownload(wv: WebView, blobUrl: String, fileName: String, mimetype: String) {
+    private fun startPageDownload(
+        wv: WebView,
+        url: String,
+        fileName: String,
+        mimetype: String,
+        account: AccountRecord?,
+        fallbackUrl: String?,
+        userAgent: String,
+    ) {
         val downloadId = "dl-" + System.nanoTime().toString(36)
         pendingDownloads[downloadId] = PendingDownload(
             fileName = fileName,
             mimeType = mimetype,
             assembler = WebDownloads.ChunkAssembler(0), // replaced on first chunk
+            account = account,
+            fallbackUrl = fallbackUrl,
+            userAgent = userAgent,
         )
         downloadToast("开始下载：$fileName", "Downloading: $fileName")
         val js = """
@@ -694,10 +867,24 @@ class ProfileWebViewPool(
                   window.MuseAndroid.reportDownloadChunk(s);
                 }
               }
-              fetch(${JSONObject.quote(blobUrl)})
-                .then(function(r) { return r.blob(); })
+              var cachedEntry = window.__museBlobCache && window.__museBlobCache[${JSONObject.quote(url)}];
+              var cachedBlob = cachedEntry && cachedEntry.blob ? cachedEntry.blob : null;
+              if (!name && window.__museBlobNames && window.__museBlobNames[${JSONObject.quote(url)}]) {
+                name = window.__museBlobNames[${JSONObject.quote(url)}];
+              }
+              (cachedBlob ? Promise.resolve(cachedBlob)
+                : fetch(${JSONObject.quote(url)}, {credentials: 'include'})
+                .then(function(r) {
+                  if (!r.ok) { post({type: 'downloadError', id: id, reason: 'http_' + r.status}); return null; }
+                  var cd = r.headers.get('content-disposition') || '';
+                  var m = /filename\*=UTF-8''([^;]+)/i.exec(cd) || /filename="?([^";]+)"?/i.exec(cd);
+                  if (m && !name) { try { name = decodeURIComponent(m[1].replace(/"/g, '')); } catch (_) { name = m[1]; } }
+                  return r.blob();
+                })
                 .then(function(blob) {
-                  if (blob.size > maxBytes) { post({type: 'downloadError', id: id}); return null; }
+                  if (!blob) return null;
+                  if (blob.size === 0) { post({type: 'downloadError', id: id, reason: 'empty'}); return null; }
+                  if (blob.size > maxBytes) { post({type: 'downloadError', id: id, reason: 'too_large'}); return null; }
                   return blob.arrayBuffer().then(function(buffer) {
                     var bytes = new Uint8Array(buffer);
                     var total = Math.max(1, Math.ceil(bytes.length / chunkBytes));
@@ -714,7 +901,8 @@ class ProfileWebViewPool(
                     }
                   });
                 })
-                .catch(function() { post({type: 'downloadError', id: id}); });
+                )
+                .catch(function() { post({type: 'downloadError', id: id, reason: 'fetch_failed'}); });
             })();
         """.trimIndent()
         wv.evaluateJavascript(js, null)
@@ -728,13 +916,17 @@ class ProfileWebViewPool(
         mimeType: String,
         base64Data: String,
     ) {
-        var pending = pendingDownloads[downloadId] ?: return
+        var pending = pendingDownloads[downloadId]
+            ?: PendingDownload(fileName, mimeType, WebDownloads.ChunkAssembler(0))
         if (index == 0 && !pending.assembler.isValidTotal) {
             // First chunk reveals the real chunk count; start assembling now.
             pending = PendingDownload(
                 fileName = WebDownloads.sanitizeFileName(fileName.ifBlank { pending.fileName }, mimeType),
                 mimeType = mimeType.ifBlank { pending.mimeType },
                 assembler = WebDownloads.ChunkAssembler(total),
+                account = pending.account,
+                fallbackUrl = pending.fallbackUrl,
+                userAgent = pending.userAgent,
             )
             if (!pending.assembler.isValidTotal) {
                 pendingDownloads.remove(downloadId)
@@ -749,9 +941,66 @@ class ProfileWebViewPool(
             downloadToast("下载失败", "Download failed")
             return
         }
-        val complete = pending.assembler.add(index, bytes) ?: return
+        val complete = pending.assembler.add(index, bytes)
+        if (complete == null) {
+            if (pending.assembler.invalid) {
+                pendingDownloads.remove(downloadId)
+                downloadToast("下载失败", "Download failed")
+            }
+            return
+        }
         pendingDownloads.remove(downloadId)
         saveToDownloads(pending.fileName, pending.mimeType, complete)
+    }
+
+    private fun handleDownloadError(downloadId: String, reason: String) {
+        val pending = pendingDownloads.remove(downloadId)
+        val fallbackUrl = pending?.fallbackUrl
+        val account = pending?.account
+        if (pending != null && fallbackUrl != null && account != null &&
+            (reason == "fetch_failed" || reason == "too_large")
+        ) {
+            // Page fetch could not run (CORS) or file exceeds the in-memory
+            // cap: let the system DownloadManager try with cookies instead.
+            downloadToast(
+                "正在通过系统下载：${pending.fileName}",
+                "Downloading via system: ${pending.fileName}",
+            )
+            enqueueDownloadManager(
+                account, fallbackUrl, pending.userAgent, pending.fileName, pending.mimeType,
+            )
+            return
+        }
+        downloadToast("下载失败", WebDownloads.errorToastEn(reason))
+    }
+
+    private fun enqueueDownloadManager(
+        account: AccountRecord,
+        url: String,
+        userAgent: String,
+        fileName: String,
+        mimetype: String,
+    ) {
+        try {
+            val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+            val req = DownloadManager.Request(Uri.parse(url))
+                .setTitle(fileName)
+                .setMimeType(mimetype)
+                .addRequestHeader("User-Agent", userAgent)
+                .setNotificationVisibility(
+                    DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED,
+                )
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
+            } else {
+                req.setDestinationInExternalFilesDir(context, Environment.DIRECTORY_DOWNLOADS, fileName)
+            }
+            cookieManagerFor(account).getCookie(url)?.let { req.addRequestHeader("Cookie", it) }
+            dm.enqueue(req)
+            downloadToast("开始下载：$fileName", "Downloading: $fileName")
+        } catch (e: Exception) {
+            downloadToast("下载失败：${e.message}", "Download failed: ${e.message}")
+        }
     }
 
     /**
