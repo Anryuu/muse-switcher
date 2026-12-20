@@ -17,6 +17,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -24,6 +25,7 @@ import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -73,7 +75,11 @@ class MainActivity : ComponentActivity() {
 
     private var appState by mutableStateOf(PersistedAppState())
     private var pageProgress by mutableIntStateOf(0)
-    private var toastMessage by mutableStateOf<String?>(null)
+    // Queue instead of a single slot: rapid messages used to overwrite each
+    // other and cancel the visible snackbar, so download results flashed by
+    // unreadably. Each message now shows in turn; download results stay long.
+    private val toastQueue = mutableStateListOf<Pair<Long, String>>()
+    private var toastSeq = 0L
     private var busyStatus by mutableStateOf<String?>(null)
     private var updateInfo by mutableStateOf<ReleaseUpdateInfo?>(null)
     private var showUpdateDialog by mutableStateOf(false)
@@ -227,10 +233,24 @@ class MainActivity : ComponentActivity() {
                 val snackbarHostState = remember { SnackbarHostState() }
                 val scope = rememberCoroutineScope()
 
-                LaunchedEffect(toastMessage) {
-                    val msg = toastMessage ?: return@LaunchedEffect
-                    toastMessage = null
-                    snackbarHostState.showSnackbar(msg)
+                val currentToast = toastQueue.firstOrNull()
+                LaunchedEffect(currentToast?.first) {
+                    val entry = currentToast ?: return@LaunchedEffect
+                    val msg = entry.second
+                    val isDownloadResult = msg.startsWith("Tersimpan di folder Download") ||
+                        msg.startsWith("Unduhan gagal") ||
+                        msg.startsWith("Saved to Downloads") ||
+                        msg.startsWith("Download failed") ||
+                        msg.contains("下载失败") || msg.contains("已保存到下载文件夹")
+                    snackbarHostState.showSnackbar(
+                        message = msg,
+                        duration = if (isDownloadResult) {
+                            SnackbarDuration.Long
+                        } else {
+                            SnackbarDuration.Short
+                        },
+                    )
+                    toastQueue.remove(entry)
                 }
 
                 if (showSettings) {
@@ -600,7 +620,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun showMessage(msg: String) {
-        toastMessage = msg
+        toastSeq += 1
+        toastQueue.add(toastSeq to msg)
+        // Bound the queue so a burst of status messages cannot pile up.
+        while (toastQueue.size > 6) toastQueue.removeAt(0)
     }
 
     private fun updateSettings(next: AppSettings) {

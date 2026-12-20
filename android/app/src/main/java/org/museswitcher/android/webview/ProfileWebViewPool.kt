@@ -637,11 +637,73 @@ class ProfileWebViewPool(
           }
           function fetchAndSend(url, name) {
             var id = newId();
+            // muse.ai revokes blob: URLs right after the click, so a later
+            // fetch(blobUrl) fails; use the Blob cached at createObjectURL time.
+            var cached = window.__museBlobCache && window.__museBlobCache[url];
+            if (cached && cached.blob) {
+              var cachedName = name ||
+                (window.__museBlobNames && window.__museBlobNames[url]) || '';
+              sendBlob(id, cached.blob, cachedName);
+              return;
+            }
             fetch(url, {credentials: 'include'}).then(function(r) {
               if (!r.ok) { post({type: 'downloadError', id: id, reason: 'http_' + r.status}); return null; }
               var cdName = nameFromDisposition(r.headers.get('content-disposition'));
               return r.blob().then(function(blob) { sendBlob(id, blob, name || cdName); });
             }).catch(function() { post({type: 'downloadError', id: id, reason: 'fetch_failed'}); });
+          }
+          if (!window.__museBlobCache) {
+            window.__museBlobCache = {};
+            window.__museBlobNames = {};
+            try {
+              var origCreate = URL.createObjectURL.bind(URL);
+              var origRevoke = URL.revokeObjectURL.bind(URL);
+              URL.createObjectURL = function(obj) {
+                var resUrl = origCreate(obj);
+                try {
+                  if (obj instanceof Blob && typeof resUrl === 'string' &&
+                      resUrl.indexOf('blob:') === 0) {
+                    window.__museBlobCache[resUrl] = {blob: obj, createdAt: Date.now()};
+                    var keys = Object.keys(window.__museBlobCache);
+                    if (keys.length > 8) {
+                      keys.sort(function(a, b) {
+                        return (window.__museBlobCache[a].createdAt || 0) -
+                               (window.__museBlobCache[b].createdAt || 0);
+                      });
+                      while (keys.length > 8) {
+                        var oldKey = keys.shift();
+                        delete window.__museBlobCache[oldKey];
+                        delete window.__museBlobNames[oldKey];
+                      }
+                    }
+                  }
+                } catch (_) {}
+                return resUrl;
+              };
+              URL.revokeObjectURL = function(targetUrl) {
+                if (window.__museBlobCache[targetUrl]) {
+                  // Delay the real revoke so the download can still read it.
+                  setTimeout(function() {
+                    try {
+                      delete window.__museBlobCache[targetUrl];
+                      delete window.__museBlobNames[targetUrl];
+                      origRevoke(targetUrl);
+                    } catch (_) {}
+                  }, 12000);
+                  return;
+                }
+                origRevoke(targetUrl);
+              };
+              var origAnchorClick = HTMLAnchorElement.prototype.click;
+              HTMLAnchorElement.prototype.click = function() {
+                try {
+                  if (this.href && this.href.indexOf('blob:') === 0 && this.download) {
+                    window.__museBlobNames[this.href] = String(this.download).trim();
+                  }
+                } catch (_) {}
+                return origAnchorClick.apply(this, arguments);
+              };
+            } catch (_) {}
           }
           document.addEventListener('click', function(e) {
             try {
@@ -805,7 +867,13 @@ class ProfileWebViewPool(
                   window.MuseAndroid.reportDownloadChunk(s);
                 }
               }
-              fetch(${JSONObject.quote(url)}, {credentials: 'include'})
+              var cachedEntry = window.__museBlobCache && window.__museBlobCache[${JSONObject.quote(url)}];
+              var cachedBlob = cachedEntry && cachedEntry.blob ? cachedEntry.blob : null;
+              if (!name && window.__museBlobNames && window.__museBlobNames[${JSONObject.quote(url)}]) {
+                name = window.__museBlobNames[${JSONObject.quote(url)}];
+              }
+              (cachedBlob ? Promise.resolve(cachedBlob)
+                : fetch(${JSONObject.quote(url)}, {credentials: 'include'})
                 .then(function(r) {
                   if (!r.ok) { post({type: 'downloadError', id: id, reason: 'http_' + r.status}); return null; }
                   var cd = r.headers.get('content-disposition') || '';
@@ -833,6 +901,7 @@ class ProfileWebViewPool(
                     }
                   });
                 })
+                )
                 .catch(function() { post({type: 'downloadError', id: id, reason: 'fetch_failed'}); });
             })();
         """.trimIndent()
