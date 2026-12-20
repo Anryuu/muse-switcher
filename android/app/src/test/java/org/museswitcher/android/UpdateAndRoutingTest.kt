@@ -29,15 +29,15 @@ class UpdateAndRoutingTest {
 
     @Test
     fun trustedReleaseUrlEnforcesRepoScopeAndHttps() {
-        assertTrue(WebDavSync.isTrustedUrl("https://github.com/lucaisgrowing/muse-switcher"))
-        assertTrue(WebDavSync.isTrustedUrl("https://github.com/lucaisgrowing/muse-switcher/releases/download/v1.9.2/Muse-Switcher-1.9.2-Android.apk"))
-        assertTrue(WebDavSync.isTrustedReleaseDownloadUrl("https://github.com/lucaisgrowing/muse-switcher/releases/download/v1.9.2/Muse-Switcher-1.9.2-Android.apk"))
+        assertTrue(WebDavSync.isTrustedUrl("https://github.com/Anryuu/muse-switcher"))
+        assertTrue(WebDavSync.isTrustedUrl("https://github.com/Anryuu/muse-switcher/releases/download/v1.9.2/Muse-Switcher-1.9.2-Android.apk"))
+        assertTrue(WebDavSync.isTrustedReleaseDownloadUrl("https://github.com/Anryuu/muse-switcher/releases/download/v1.9.2/Muse-Switcher-1.9.2-Android.apk"))
         assertTrue(WebDavSync.isTrustedReleaseDownloadUrl("https://objects.githubusercontent.com/github-production-release-asset-2e65be/test"))
         assertTrue(WebDavSync.isTrustedReleaseDownloadUrl("https://release-assets.githubusercontent.com/github-production-release-asset/test"))
-        assertFalse(WebDavSync.isTrustedUrl("http://github.com/lucaisgrowing/muse-switcher/releases/latest"))
-        assertFalse(WebDavSync.isTrustedUrl("https://github.com/lucaisgrowing/muse-switcher-evil/releases/download/v1/malware.apk"))
-        assertFalse(WebDavSync.isTrustedReleaseDownloadUrl("https://github.com/lucaisgrowing/muse-switcher-evil/releases/download/v1/malware.apk"))
-        assertFalse(WebDavSync.isTrustedReleaseDownloadUrl("https://github.com/lucaisgrowing/muse-switcher/blob/main/README.md"))
+        assertFalse(WebDavSync.isTrustedUrl("http://github.com/Anryuu/muse-switcher/releases/latest"))
+        assertFalse(WebDavSync.isTrustedUrl("https://github.com/Anryuu/muse-switcher-evil/releases/download/v1/malware.apk"))
+        assertFalse(WebDavSync.isTrustedReleaseDownloadUrl("https://github.com/Anryuu/muse-switcher-evil/releases/download/v1/malware.apk"))
+        assertFalse(WebDavSync.isTrustedReleaseDownloadUrl("https://github.com/Anryuu/muse-switcher/blob/main/README.md"))
         assertFalse(WebDavSync.isTrustedUrl("https://github.com/evil/other-repo/releases/download/v1/a.apk"))
         assertFalse(WebDavSync.isTrustedUrl("https://evil.example.com/Muse-Switcher.apk"))
     }
