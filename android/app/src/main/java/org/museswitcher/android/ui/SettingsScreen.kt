@@ -486,7 +486,7 @@ fun SettingsScreen(
                         modifier = Modifier.weight(1f),
                     ) { Text(AppLang.bi(isEn, "检查更新", "Check Updates")) }
                     OutlinedButton(
-                        onClick = { onOpenUrl("https://github.com/lucaisgrowing/muse-switcher") },
+                        onClick = { onOpenUrl("https://github.com/Anryuu/muse-switcher") },
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.weight(1f),
                     ) { Text("GitHub") }

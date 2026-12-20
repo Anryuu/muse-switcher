@@ -74,6 +74,9 @@ private val COMMON_TIMEZONES_ZH = listOf(
 
 private val COMMON_TIMEZONES_EN = listOf(
     "" to "Follow System Timezone (Default)",
+    "Asia/Jakarta" to "Indonesia · Jakarta (WIB)",
+    "Asia/Makassar" to "Indonesia · Makassar (WITA)",
+    "Asia/Jayapura" to "Indonesia · Jayapura (WIT)",
     "America/Los_Angeles" to "US West · Los Angeles",
     "America/New_York" to "US East · New York",
     "Europe/London" to "UK · London",

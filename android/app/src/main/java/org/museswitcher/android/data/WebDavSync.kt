@@ -165,7 +165,7 @@ object WebDavSync {
 
     suspend fun fetchLatestRelease(currentVersion: String): ReleaseUpdateInfo = withContext(Dispatchers.IO) {
         val req = Request.Builder()
-            .url("https://api.github.com/repos/lucaisgrowing/muse-switcher/releases/latest")
+            .url("https://api.github.com/repos/Anryuu/muse-switcher/releases/latest")
             .header("Accept", "application/vnd.github+json")
             .header("User-Agent", "MuseSwitcherAndroid/$currentVersion")
             .build()
@@ -191,7 +191,7 @@ object WebDavSync {
             val safeHtmlUrl = if (isTrustedUrl(dto.htmlUrl)) {
                 dto.htmlUrl
             } else {
-                "https://github.com/lucaisgrowing/muse-switcher/releases"
+                "https://github.com/Anryuu/muse-switcher/releases"
             }
             ReleaseUpdateInfo(
                 tagName = dto.tagName,
@@ -221,8 +221,8 @@ object WebDavSync {
         if (!TRUSTED_RELEASE_HOSTS.contains(host)) return false
         val p = u.encodedPath
         return when (host) {
-            "github.com" -> p == "/lucaisgrowing/muse-switcher" || p.startsWith("/lucaisgrowing/muse-switcher/")
-            "api.github.com" -> p.startsWith("/repos/lucaisgrowing/muse-switcher/")
+            "github.com" -> p == "/Anryuu/muse-switcher" || p.startsWith("/Anryuu/muse-switcher/")
+            "api.github.com" -> p.startsWith("/repos/Anryuu/muse-switcher/")
             else -> true
         }
     }
@@ -232,7 +232,7 @@ object WebDavSync {
         if (u.scheme != "https") return false
         val host = u.host.lowercase()
         return when (host) {
-            "github.com" -> u.encodedPath.startsWith("/lucaisgrowing/muse-switcher/releases/download/")
+            "github.com" -> u.encodedPath.startsWith("/Anryuu/muse-switcher/releases/download/")
             "objects.githubusercontent.com", "release-assets.githubusercontent.com" -> true
             else -> false
         }

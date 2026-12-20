@@ -15,7 +15,7 @@ android {
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "org.museswitcher.android"
+        applicationId = "id.asep.museswitcher"
         minSdk = 26
         targetSdk = 35
         versionCode = appVersionCode
