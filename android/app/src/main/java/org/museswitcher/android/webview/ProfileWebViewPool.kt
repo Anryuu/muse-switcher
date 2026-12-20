@@ -3,6 +3,7 @@ package org.museswitcher.android.webview
 import android.annotation.SuppressLint
 import android.app.Dialog
 import android.app.DownloadManager
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -11,6 +12,7 @@ import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.Message
+import android.provider.MediaStore
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
@@ -35,6 +37,10 @@ import org.museswitcher.android.data.CookieParser
 import org.museswitcher.android.data.CookieSpec
 import org.museswitcher.android.data.MuseJson
 import org.museswitcher.android.data.QuotaInfo
+import org.museswitcher.android.ui.AppLang
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
 
 /**
  * Manages isolated multi-account WebViews backed by AndroidX WebKit `ProfileStore`,
@@ -419,6 +425,13 @@ class ProfileWebViewPool(
             onStatusUpdate = onStatusUpdate,
             onQuotaUpdate = onQuotaUpdate,
             onAutoApproved = onAutoApproved,
+            onDownloadChunk = { id, index, total, name, mime, data ->
+                handleDownloadChunk(id, index, total, name, mime, data)
+            },
+            onDownloadError = { id ->
+                pendingDownloads.remove(id)
+                downloadToast("下载失败", "Download failed")
+            },
         ).attachTo(wv)
 
         wv.webViewClient = object : WebViewClient() {
@@ -482,7 +495,7 @@ class ProfileWebViewPool(
         }
 
         wv.setDownloadListener { url, userAgent, contentDisposition, mimetype, _ ->
-            enqueueSystemDownload(account, url, userAgent, contentDisposition, mimetype)
+            enqueueSystemDownload(wv, account, url, userAgent, contentDisposition, mimetype)
         }
 
         return wv
@@ -582,35 +595,203 @@ class ProfileWebViewPool(
         wv.evaluateJavascript(js, null)
     }
 
+    private class PendingDownload(
+        val fileName: String,
+        val mimeType: String,
+        val assembler: WebDownloads.ChunkAssembler,
+    )
+
+    private val pendingDownloads = HashMap<String, PendingDownload>()
+
+    private fun downloadToast(zh: String, en: String) {
+        onToast(AppLang.bi(AppLang.isEnglish(currentSettings.language), zh, en))
+    }
+
     private fun enqueueSystemDownload(
+        wv: WebView,
         account: AccountRecord,
         url: String,
         userAgent: String,
         contentDisposition: String,
         mimetype: String,
     ) {
-        if (!url.startsWith("https://")) {
-            onToast("仅支持下载 HTTPS 链接文件")
+        val suggestedName = WebDownloads.fileNameFromContentDisposition(contentDisposition)
+            ?: URLUtil.guessFileName(url, contentDisposition, mimetype)
+        val fileName = WebDownloads.sanitizeFileName(suggestedName, mimetype)
+        when {
+            url.startsWith("blob:", ignoreCase = true) -> {
+                // DownloadManager cannot read blob: URLs; ask the page (muse.ai
+                // origin only, enforced by the bridge) to stream the bytes back.
+                if (!isMuseOrigin(wv.url)) {
+                    downloadToast("仅支持下载 HTTPS 链接文件", "Only HTTPS downloads are supported here")
+                    return
+                }
+                startBlobDownload(wv, url, fileName, mimetype)
+            }
+            url.startsWith("data:", ignoreCase = true) -> {
+                val payload = WebDownloads.parseDataUrl(url)
+                if (payload == null) {
+                    downloadToast("下载失败：文件过大或格式无效", "Download failed: file too large or invalid")
+                    return
+                }
+                saveToDownloads(
+                    WebDownloads.sanitizeFileName(suggestedName, payload.mimeType),
+                    payload.mimeType,
+                    payload.bytes,
+                )
+            }
+            url.startsWith("https://", ignoreCase = true) -> {
+                try {
+                    val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+                    val req = DownloadManager.Request(Uri.parse(url))
+                        .setTitle(fileName)
+                        .setMimeType(mimetype)
+                        .addRequestHeader("User-Agent", userAgent)
+                        .setNotificationVisibility(
+                            DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED,
+                        )
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
+                    } else {
+                        req.setDestinationInExternalFilesDir(context, Environment.DIRECTORY_DOWNLOADS, fileName)
+                    }
+                    cookieManagerFor(account).getCookie(url)?.let { req.addRequestHeader("Cookie", it) }
+                    dm.enqueue(req)
+                    downloadToast("开始下载：$fileName", "Downloading: $fileName")
+                } catch (e: Exception) {
+                    downloadToast("下载失败：${e.message}", "Download failed: ${e.message}")
+                }
+            }
+            else -> downloadToast("仅支持下载 HTTPS 链接文件", "Only HTTPS downloads are supported here")
+        }
+    }
+
+    /**
+     * Reads a blob: URL inside the page and streams it back to native in
+     * base64 chunks over the origin-restricted bridge (see MuseJsBridge).
+     * The blob URL itself is only ever fetched by the page that created it.
+     */
+    private fun startBlobDownload(wv: WebView, blobUrl: String, fileName: String, mimetype: String) {
+        val downloadId = "dl-" + System.nanoTime().toString(36)
+        pendingDownloads[downloadId] = PendingDownload(
+            fileName = fileName,
+            mimeType = mimetype,
+            assembler = WebDownloads.ChunkAssembler(0), // replaced on first chunk
+        )
+        downloadToast("开始下载：$fileName", "Downloading: $fileName")
+        val js = """
+            (function() {
+              var id = ${JSONObject.quote(downloadId)};
+              var name = ${JSONObject.quote(fileName)};
+              var fallbackMime = ${JSONObject.quote(mimetype)};
+              var maxBytes = ${WebDownloads.MAX_DOWNLOAD_BYTES};
+              var chunkBytes = ${WebDownloads.CHUNK_BYTES};
+              function post(obj) {
+                var s = JSON.stringify(obj);
+                if (window.MuseAndroidBridge && window.MuseAndroidBridge.postMessage) {
+                  window.MuseAndroidBridge.postMessage(s);
+                } else if (window.MuseAndroid && window.MuseAndroid.reportDownloadChunk) {
+                  window.MuseAndroid.reportDownloadChunk(s);
+                }
+              }
+              fetch(${JSONObject.quote(blobUrl)})
+                .then(function(r) { return r.blob(); })
+                .then(function(blob) {
+                  if (blob.size > maxBytes) { post({type: 'downloadError', id: id}); return null; }
+                  return blob.arrayBuffer().then(function(buffer) {
+                    var bytes = new Uint8Array(buffer);
+                    var total = Math.max(1, Math.ceil(bytes.length / chunkBytes));
+                    for (var i = 0; i < total; i++) {
+                      var slice = bytes.subarray(i * chunkBytes, (i + 1) * chunkBytes);
+                      var bin = '';
+                      for (var j = 0; j < slice.length; j += 8192) {
+                        bin += String.fromCharCode.apply(null, slice.subarray(j, j + 8192));
+                      }
+                      post({
+                        type: 'downloadChunk', id: id, index: i, total: total,
+                        name: name, mime: blob.type || fallbackMime, data: btoa(bin)
+                      });
+                    }
+                  });
+                })
+                .catch(function() { post({type: 'downloadError', id: id}); });
+            })();
+        """.trimIndent()
+        wv.evaluateJavascript(js, null)
+    }
+
+    private fun handleDownloadChunk(
+        downloadId: String,
+        index: Int,
+        total: Int,
+        fileName: String,
+        mimeType: String,
+        base64Data: String,
+    ) {
+        var pending = pendingDownloads[downloadId] ?: return
+        if (index == 0 && !pending.assembler.isValidTotal) {
+            // First chunk reveals the real chunk count; start assembling now.
+            pending = PendingDownload(
+                fileName = WebDownloads.sanitizeFileName(fileName.ifBlank { pending.fileName }, mimeType),
+                mimeType = mimeType.ifBlank { pending.mimeType },
+                assembler = WebDownloads.ChunkAssembler(total),
+            )
+            if (!pending.assembler.isValidTotal) {
+                pendingDownloads.remove(downloadId)
+                downloadToast("下载失败：文件过大", "Download failed: file too large")
+                return
+            }
+            pendingDownloads[downloadId] = pending
+        }
+        val bytes = WebDownloads.decodeChunk(base64Data)
+        if (bytes == null) {
+            pendingDownloads.remove(downloadId)
+            downloadToast("下载失败", "Download failed")
             return
         }
+        val complete = pending.assembler.add(index, bytes) ?: return
+        pendingDownloads.remove(downloadId)
+        saveToDownloads(pending.fileName, pending.mimeType, complete)
+    }
+
+    /**
+     * Saves bytes into the public Downloads folder. On Android 10+ this goes
+     * through MediaStore (no storage permission needed); older versions fall
+     * back to the app-specific external Downloads directory.
+     */
+    private fun saveToDownloads(fileName: String, mimeType: String, bytes: ByteArray) {
+        val safeName = WebDownloads.sanitizeFileName(fileName, mimeType)
+        val safeMime = mimeType.substringBefore(';').trim().lowercase()
+            .ifEmpty { "application/octet-stream" }
         try {
-            val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-            val fileName = URLUtil.guessFileName(url, contentDisposition, mimetype)
-            val req = DownloadManager.Request(Uri.parse(url))
-                .setTitle(fileName)
-                .setMimeType(mimetype)
-                .addRequestHeader("User-Agent", userAgent)
-                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
+                val resolver = context.contentResolver
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, safeName)
+                    put(MediaStore.Downloads.MIME_TYPE, safeMime)
+                    put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                    put(MediaStore.Downloads.IS_PENDING, 1)
+                }
+                val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                    ?: throw IllegalStateException("MediaStore insert failed")
+                try {
+                    resolver.openOutputStream(uri)?.use { it.write(bytes) }
+                        ?: throw IllegalStateException("Cannot open output stream")
+                    values.clear()
+                    values.put(MediaStore.Downloads.IS_PENDING, 0)
+                    resolver.update(uri, values, null, null)
+                } catch (e: Exception) {
+                    resolver.delete(uri, null, null)
+                    throw e
+                }
             } else {
-                req.setDestinationInExternalFilesDir(context, Environment.DIRECTORY_DOWNLOADS, fileName)
+                val dir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+                    ?: throw IllegalStateException("No external files dir")
+                FileOutputStream(File(dir, safeName)).use { it.write(bytes) }
             }
-            cookieManagerFor(account).getCookie(url)?.let { req.addRequestHeader("Cookie", it) }
-            dm.enqueue(req)
-            onToast("开始下载：$fileName")
+            downloadToast("已保存到下载文件夹：$safeName", "Saved to Downloads: $safeName")
         } catch (e: Exception) {
-            onToast("下载失败：${e.message}")
+            downloadToast("下载失败：${e.message}", "Download failed: ${e.message}")
         }
     }
 

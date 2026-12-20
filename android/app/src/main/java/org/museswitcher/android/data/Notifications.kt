@@ -13,6 +13,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import org.museswitcher.android.MainActivity
 import org.museswitcher.android.R
+import org.museswitcher.android.ui.AppLang
 
 /**
  * Posts lightweight Android notifications when a background or non-active Muse account
@@ -25,12 +26,12 @@ object MuseNotificationHelper {
     fun ensureChannel(context: Context, isEn: Boolean) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-        val name = if (isEn) "Muse Task & Approval Alerts" else "Muse 回复完成与权限提醒"
-        val desc = if (isEn) {
-            "Notifies when a Muse account finishes responding or needs tool approval."
-        } else {
-            "后台 Muse 账号回答完成或需要批准工具权限时发送提醒"
-        }
+        val name = AppLang.bi(isEn, "Muse 回复完成与权限提醒", "Muse Task & Approval Alerts")
+        val desc = AppLang.bi(
+            isEn,
+            "后台 Muse 账号回答完成或需要批准工具权限时发送提醒",
+            "Notifies when a Muse account finishes responding or needs tool approval.",
+        )
         val ch = NotificationChannel(CHANNEL_ID, name, NotificationManager.IMPORTANCE_DEFAULT).apply {
             description = desc
         }
@@ -55,14 +56,14 @@ object MuseNotificationHelper {
         if (!hasNotificationPermission(context)) return
         ensureChannel(context, isEn)
         val title = if (isApproval) {
-            if (isEn) "$alias needs permission approval" else "「$alias」等待批准工具权限"
+            AppLang.bi(isEn, "「$alias」等待批准工具权限", "$alias needs permission approval")
         } else {
-            if (isEn) "$alias finished replying" else "「$alias」已回复完成"
+            AppLang.bi(isEn, "「$alias」已回复完成", "$alias finished replying")
         }
         val body = if (isApproval) {
-            if (isEn) "Tap to open Muse Switcher and review the request." else "点击直达该账号查看并确认授权"
+            AppLang.bi(isEn, "点击直达该账号查看并确认授权", "Tap to open Muse Switcher and review the request.")
         } else {
-            if (isEn) "Tap to return to this account's conversation." else "点击直接切回该账号查看最新回复"
+            AppLang.bi(isEn, "点击直接切回该账号查看最新回复", "Tap to return to this account's conversation.")
         }
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP

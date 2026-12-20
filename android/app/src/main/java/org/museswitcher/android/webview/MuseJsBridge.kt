@@ -24,6 +24,15 @@ class MuseJsBridge(
     private val onStatusUpdate: (accountId: String, authState: String, botState: String) -> Unit,
     private val onQuotaUpdate: (accountId: String, quota: QuotaInfo) -> Unit,
     private val onAutoApproved: (accountId: String, buttonLabel: String) -> Unit,
+    private val onDownloadChunk: (
+        downloadId: String,
+        index: Int,
+        total: Int,
+        fileName: String,
+        mimeType: String,
+        base64Data: String,
+    ) -> Unit = { _, _, _, _, _, _ -> },
+    private val onDownloadError: (downloadId: String) -> Unit = {},
 ) {
     companion object {
         const val WEB_MESSAGE_OBJ = "MuseAndroidBridge"
@@ -47,7 +56,9 @@ class MuseJsBridge(
                     return@addWebMessageListener
                 }
                 val raw = message.data ?: return@addWebMessageListener
-                if (raw.length > 8192) return@addWebMessageListener
+                // Download chunks carry ~44 KB of base64; everything else stays tiny.
+                val limit = if (raw.contains("\"downloadChunk\"")) 100_000 else 8192
+                if (raw.length > limit) return@addWebMessageListener
                 handleMessageJson(raw)
             }
         } else {
@@ -74,6 +85,24 @@ class MuseJsBridge(
                     val clean = (obj["label"]?.jsonPrimitive?.content ?: "").trim().take(48)
                     if (clean.isNotEmpty()) {
                         mainHandler.post { onAutoApproved(accountId, clean) }
+                    }
+                }
+                "downloadChunk" -> {
+                    val downloadId = (obj["id"]?.jsonPrimitive?.content ?: "").take(64)
+                    val index = obj["index"]?.jsonPrimitive?.content?.toIntOrNull() ?: return
+                    val total = obj["total"]?.jsonPrimitive?.content?.toIntOrNull() ?: return
+                    val fileName = (obj["name"]?.jsonPrimitive?.content ?: "").take(200)
+                    val mimeType = (obj["mime"]?.jsonPrimitive?.content ?: "").take(100)
+                    val data = obj["data"]?.jsonPrimitive?.content ?: return
+                    if (downloadId.isEmpty() || data.length > 100_000) return
+                    mainHandler.post {
+                        onDownloadChunk(downloadId, index, total, fileName, mimeType, data)
+                    }
+                }
+                "downloadError" -> {
+                    val downloadId = (obj["id"]?.jsonPrimitive?.content ?: "").take(64)
+                    if (downloadId.isNotEmpty()) {
+                        mainHandler.post { onDownloadError(downloadId) }
                     }
                 }
             }
@@ -125,6 +154,13 @@ class MuseJsBridge(
             return
         }
         runIfMuseOrigin { onQuotaUpdate(accountId, parsed) }
+    }
+
+    /** Legacy-WebView fallback for blob download chunks (same JSON as the message listener). */
+    @JavascriptInterface
+    fun reportDownloadChunk(rawJson: String) {
+        if (rawJson.length > 100_000) return
+        runIfMuseOrigin { handleMessageJson(rawJson) }
     }
 
     @JavascriptInterface
